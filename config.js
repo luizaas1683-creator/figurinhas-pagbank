@@ -26,6 +26,8 @@ const config = {
   databaseFile: process.env.DATABASE_FILE || './data/pedidos.db',
   pixMinutes: Number(process.env.PIX_EXPIRATION_MINUTES || 30),
   pollSeconds: Number(process.env.STATUS_CHECK_SECONDS || 5),
+  // Pixel da Meta (ID público). Troque pela variável META_PIXEL_ID se quiser outro.
+  metaPixelId: (process.env.META_PIXEL_ID || '4224918117728606').replace(/\D/g, ''),
 };
 
 if (!/^https?:\/\//.test(config.baseUrl)) {

@@ -66,6 +66,7 @@ function layout({ title, body, nonce, script = '' }) {
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@800&family=Inter:wght@400;600;700;800&display=swap" rel="stylesheet">
 <style>${CSS}</style>
+${pixel(nonce)}
 </head>
 <body>
 <header><div class="bar">
@@ -78,6 +79,19 @@ ${script ? `<script nonce="${nonce}">${script}</script>` : ''}
 </body>
 </html>`;
 }
+
+// Pixel da Meta (só o ID, que é público). Define window.fbq com segurança.
+function pixel(nonce) {
+  if (!config.metaPixelId) return '';
+  const id = JSON.stringify(config.metaPixelId);
+  return `<script nonce="${nonce}">
+!function(f,b,e,v,n,t,s){if(f.fbq)return;n=f.fbq=function(){n.callMethod?n.callMethod.apply(n,arguments):n.queue.push(arguments)};if(!f._fbq)f._fbq=n;n.push=n;n.loaded=!0;n.version='2.0';n.queue=[];t=b.createElement(e);t.async=!0;t.src=v;s=b.getElementsByTagName(e)[0];s.parentNode.insertBefore(t,s)}(window,document,'script','https://connect.facebook.net/en_US/fbevents.js');
+fbq('init', ${id});
+fbq('track', 'PageView');
+</script>`;
+}
+
+const VALOR = (config.priceCents / 100).toFixed(2);
 
 function resumo() {
   return `<div class="light">
@@ -129,7 +143,11 @@ ${resumo()}
       body: JSON.stringify({ nome: form.elements.nome.value, email: form.elements.email.value, cpf: form.elements.cpf.value }) })
     .then(function(r){ return r.json().then(function(d){ return { ok: r.ok, d: d }; }); })
     .then(function(x){
-      if (x.ok && x.d.codigo) { location.href = '/pedido/' + encodeURIComponent(x.d.codigo); return; }
+      if (x.ok && x.d.codigo) {
+        try { if (window.fbq) fbq('track', 'InitiateCheckout', { value: ${VALOR}, currency: 'BRL', content_name: ${JSON.stringify(config.productName)} }, { eventID: 'ic_' + x.d.codigo }); } catch (e) {}
+        setTimeout(function(){ location.href = '/pedido/' + encodeURIComponent(x.d.codigo); }, 300);
+        return;
+      }
       erros(x.d.erros); geral.textContent = x.d.mensagem || '';
       btn.disabled = false; btn.textContent = ${JSON.stringify(`Gerar Pix de ${config.priceLabel}`)};
     })
@@ -189,11 +207,20 @@ ${resumo()}
   var codigo = ${JSON.stringify(codigo)};
   var expira = ${JSON.stringify(pedido.expira_em || null)};
   var estado = ${JSON.stringify(st)};
+  // Evento de compra para o Pixel: uma vez por pedido (eventID evita duplicar na Meta).
+  function compra(){
+    var k = 'fb_compra_' + codigo, ja = false;
+    try { ja = localStorage.getItem(k) === '1'; } catch (e) {}
+    if (ja) return;
+    try { if (window.fbq) fbq('track', 'Purchase', { value: ${VALOR}, currency: 'BRL', content_name: ${JSON.stringify(config.productName)} }, { eventID: 'compra_' + codigo }); } catch (e) {}
+    try { localStorage.setItem(k, '1'); } catch (e) {}
+  }
   function mostrar(s){
     estado = s;
     ['PENDENTE','PAGO','EXPIRADO','ERRO'].forEach(function(k){ document.getElementById('s-'+k.toLowerCase()).hidden = (k !== s); });
-    if (s === 'PAGO') document.title = 'Pagamento aprovado';
+    if (s === 'PAGO') { document.title = 'Pagamento aprovado'; compra(); }
   }
+  if (estado === 'PAGO') compra();
   var copiar = document.getElementById('copiar');
   if (copiar) copiar.addEventListener('click', function(){
     var t = document.getElementById('pix');
