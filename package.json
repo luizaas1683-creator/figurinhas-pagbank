@@ -1,0 +1,14 @@
+{
+  "name": "figurinhas-pagbank",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Pagamento Pix (API de Pedidos do PagBank) com liberação automática do grupo do WhatsApp para o site Figurinhas com Áudio.",
+  "main": "server.js",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning server.js",
+    "dev": "node --disable-warning=ExperimentalWarning --env-file=.env server.js"
+  }
+}
