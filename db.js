@@ -10,7 +10,7 @@ const { DatabaseSync } = require('node:sqlite');
 
 const STATUS = Object.freeze({
   PENDENTE: 'PENDENTE', // pedido criado, aguardando Pix
-  PAGO: 'PAGO', // PagBank confirmou PAID
+  PAGO: 'PAGO', // Mercado Pago confirmou approved
   EXPIRADO: 'EXPIRADO', // QR Code venceu sem pagamento
   ERRO: 'ERRO', // falha ao criar a cobrança
 });
@@ -25,16 +25,16 @@ function open(file) {
 
     CREATE TABLE IF NOT EXISTS pedidos (
       codigo          TEXT PRIMARY KEY,           -- identificador público, aleatório
-      reference_id    TEXT NOT NULL UNIQUE,       -- enviado ao PagBank
-      order_id        TEXT UNIQUE,                -- ORDE_... do PagBank
+      reference_id    TEXT NOT NULL UNIQUE,       -- external_reference no Mercado Pago
+      order_id        TEXT UNIQUE,                -- id do pagamento no Mercado Pago
       status          TEXT NOT NULL,
       valor_centavos  INTEGER NOT NULL,
       produto         TEXT NOT NULL,
       nome            TEXT NOT NULL,
       email           TEXT NOT NULL,
-      cpf_final       TEXT NOT NULL,              -- só os 2 últimos dígitos (o CPF completo vai só ao PagBank)
+      cpf_final       TEXT NOT NULL,              -- só os 2 últimos dígitos (o CPF completo vai só ao Mercado Pago)
       qr_text         TEXT,                       -- Pix copia e cola
-      qr_png_url      TEXT,                       -- link da imagem do QR no PagBank (servido via proxy)
+      qr_png_url      TEXT,                       -- (não usado: versão antiga)
       expira_em       TEXT,
       charge_id       TEXT,
       pago_em         TEXT,
@@ -61,6 +61,9 @@ function open(file) {
       resultado   TEXT
     );
   `);
+  // Migração: coluna da imagem do QR (base64) para bancos criados antes.
+  const cols = db.prepare('PRAGMA table_info(pedidos)').all().map((c) => c.name);
+  if (!cols.includes('qr_base64')) db.exec('ALTER TABLE pedidos ADD COLUMN qr_base64 TEXT');
   return db;
 }
 
@@ -76,7 +79,7 @@ class Repo {
         INSERT INTO pedidos (codigo, reference_id, status, valor_centavos, produto, nome, email, cpf_final, criado_em, atualizado_em)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
       setPix: this.db.prepare(`
-        UPDATE pedidos SET order_id = ?, qr_text = ?, qr_png_url = ?, expira_em = ?, atualizado_em = ?
+        UPDATE pedidos SET order_id = ?, qr_text = ?, qr_base64 = ?, expira_em = ?, atualizado_em = ?
         WHERE codigo = ? AND order_id IS NULL`),
       setErro: this.db.prepare(`UPDATE pedidos SET status = 'ERRO', atualizado_em = ? WHERE codigo = ? AND status = 'PENDENTE'`),
       // Idempotente: só muda se ainda não estiver PAGO.
@@ -105,8 +108,8 @@ class Repo {
     return this.get(p.codigo);
   }
 
-  setPix(codigo, { orderId, qrText, qrPngUrl, expiraEm }) {
-    this.s.setPix.run(orderId, qrText, qrPngUrl, expiraEm, now(), codigo);
+  setPix(codigo, { orderId, qrText, qrBase64, expiraEm }) {
+    this.s.setPix.run(orderId, qrText, qrBase64 || null, expiraEm, now(), codigo);
     this.event(codigo, 'PIX_GERADO', orderId);
   }
 
@@ -171,7 +174,7 @@ class Repo {
     this.s.notifResult.run(resultado, hash);
   }
 
-  // Se o processamento falhar, apaga o registro para o PagBank poder reenviar.
+  // Se o processamento falhar, apaga o registro para o Mercado Pago poder reenviar.
   forgetNotification(hash) {
     this.s.notifForget.run(hash);
   }

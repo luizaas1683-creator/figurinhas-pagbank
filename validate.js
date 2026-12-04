@@ -1,4 +1,4 @@
-// Validação dos dados do comprador. O PagBank exige nome, e-mail e CPF no pedido Pix.
+// Validação dos dados do comprador. O Mercado Pago pede nome, e-mail e CPF no pagamento Pix.
 
 function onlyDigits(s) {
   return String(s || '').replace(/\D/g, '');

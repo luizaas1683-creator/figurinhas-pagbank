@@ -70,7 +70,7 @@ function layout({ title, body, nonce, script = '' }) {
 <body>
 <header><div class="bar">
 <a class="brand" href="${esc(config.siteUrl || '#')}">${ICON_SOUND} Figurinhas com Áudio</a>
-<span class="secure">${ICON_LOCK} Pagamento seguro via PagBank</span>
+<span class="secure">${ICON_LOCK} Pagamento seguro via Mercado Pago</span>
 </div></header>
 <main>${body}</main>
 <footer>© 2026 Figurinhas com Áudio • Dúvidas? Fale comigo direto.</footer>
@@ -92,7 +92,7 @@ function checkoutPage({ nonce }) {
 <div class="center">
 <div class="badge wait">CHECKOUT PIX</div>
 <h1>Finalize sua compra</h1>
-<p class="lead">Preencha seus dados para gerar o Pix. O PagBank exige nome, e-mail e CPF em todo pagamento.</p>
+<p class="lead">Preencha seus dados para gerar o Pix. O Mercado Pago pede nome, e-mail e CPF em todo pagamento Pix.</p>
 </div>
 ${resumo()}
 <form id="form" class="card" novalidate>
@@ -102,7 +102,7 @@ ${resumo()}
 <label>CPF<input name="cpf" inputmode="numeric" autocomplete="off" placeholder="000.000.000-00" required maxlength="14"><span class="err-msg" data-err="cpf"></span></label>
 <p class="err-msg" id="geral" role="alert"></p>
 <button class="btn" id="enviar" type="submit">Gerar Pix de ${esc(config.priceLabel)}</button>
-<p class="muted" style="margin:14px 0 0;color:#8A968F;text-align:center">Seu CPF é enviado só ao PagBank e não fica salvo no nosso sistema.</p>
+<p class="muted" style="margin:14px 0 0;color:#8A968F;text-align:center">Seu CPF é enviado só ao Mercado Pago e não fica salvo no nosso sistema.</p>
 </form>`;
 
   const script = `
@@ -157,7 +157,7 @@ ${resumo()}
 <div class="copy"><textarea id="pix" readonly aria-label="Código Pix copia e cola">${esc(pedido.qr_text)}</textarea></div>
 </label>
 <button class="btn" id="copiar" type="button">Copiar código Pix</button>
-<div class="waitline" aria-live="polite"><span class="spin" aria-hidden="true"></span><span id="msg">Aguardando confirmação do PagBank...</span></div>
+<div class="waitline" aria-live="polite"><span class="spin" aria-hidden="true"></span><span id="msg">Aguardando confirmação do Mercado Pago...</span></div>
 <p class="muted" style="color:#8A968F;margin:12px 0 0">Este Pix vence em <strong id="tempo">--:--</strong>. Não feche esta página.</p>
 </div>
 </section>
@@ -166,7 +166,7 @@ ${resumo()}
 <div class="circle">${ICON_CHECK}</div>
 <div class="badge ok">PAGAMENTO APROVADO</div>
 <h1>Pagamento confirmado!</h1>
-<p class="lead">O PagBank confirmou seu Pix de ${esc(config.priceLabel)}. Seu acesso às <strong style="color:#F2F5F3">+10.000 figurinhas com áudio</strong> está liberado.</p>
+<p class="lead">O Mercado Pago confirmou seu Pix de ${esc(config.priceLabel)}. Seu acesso às <strong style="color:#F2F5F3">+10.000 figurinhas com áudio</strong> está liberado.</p>
 <a class="btn" href="/acesso/${esc(codigo)}" style="max-width:420px">Liberar meu acesso ao grupo</a>
 </section>
 

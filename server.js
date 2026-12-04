@@ -1,12 +1,11 @@
-// Servidor de pagamentos Pix (API de Pedidos do PagBank) para o site Figurinhas com Áudio.
+// Servidor de pagamentos Pix (Mercado Pago) para o site Figurinhas com Áudio.
 // Sem dependências externas: Node.js 22.13+ (usa o SQLite nativo do Node).
 
 const http = require('node:http');
 const crypto = require('node:crypto');
 const config = require('./config');
 const { Repo, STATUS } = require('./db');
-const pagbank = require('./pagbank');
-const { isAuthentic } = require('./webhook');
+const mp = require('./mercadopago');
 const { validateBuyer } = require('./validate');
 const pages = require('./pages');
 
@@ -102,11 +101,11 @@ function pedidoValido(codigo) {
   return CODIGO_RE.test(codigo) ? repo.get(codigo) : null;
 }
 
-// ---------- consulta ao PagBank (backend) ----------
+// ---------- consulta ao Mercado Pago (backend) ----------
 
 const emAndamento = new Map();
 
-// Confere o pedido direto no PagBank. Nunca confia no navegador.
+// Confere o pagamento direto no Mercado Pago. Nunca confia no navegador.
 async function reconciliar(pedido, { forcar = false } = {}) {
   if (!pedido || pedido.status !== STATUS.PENDENTE || !pedido.order_id) return pedido;
   const ultima = pedido.ultima_consulta ? Date.parse(pedido.ultima_consulta) : 0;
@@ -116,19 +115,19 @@ async function reconciliar(pedido, { forcar = false } = {}) {
   const p = (async () => {
     repo.touch(pedido.codigo);
     try {
-      const order = await pagbank.getOrder(pedido.order_id);
-      if (order?.reference_id !== pedido.reference_id) throw new Error('reference_id não confere');
-      const charge = pagbank.paidCharge(order);
-      if (charge) {
-        if (repo.markPaid(pedido.codigo, { chargeId: charge.id, pagoEm: charge.paid_at, origem: 'consulta' })) {
-          log('PAGAMENTO CONFIRMADO (consulta)', { ref: pedido.reference_id, order: pedido.order_id });
+      const pay = await mp.getPayment(pedido.order_id);
+      if (pay?.external_reference !== pedido.reference_id) throw new Error('external_reference não confere');
+      if (mp.isPaid(pay)) {
+        if (repo.markPaid(pedido.codigo, { chargeId: String(pay.id), pagoEm: pay.date_approved, origem: 'consulta' })) {
+          log('PAGAMENTO CONFIRMADO (consulta)', { ref: pedido.reference_id, pagamento: pedido.order_id });
         }
-      } else if (pedido.expira_em && Date.now() > Date.parse(pedido.expira_em) + 2 * 60_000) {
+      } else if (['cancelled', 'rejected', 'expired'].includes(pay?.status) ||
+                 (pedido.expira_em && Date.now() > Date.parse(pedido.expira_em) + 2 * 60_000)) {
         repo.markExpired(pedido.codigo);
-        log('pedido expirado sem pagamento', { ref: pedido.reference_id });
+        log('pedido expirado/cancelado sem pagamento', { ref: pedido.reference_id, status: pay?.status });
       }
     } catch (err) {
-      log('falha ao consultar pedido', pedido.reference_id, err.message);
+      log('falha ao consultar pagamento', pedido.reference_id, err.message);
     }
     return repo.get(pedido.codigo);
   })();
@@ -169,9 +168,9 @@ async function criarPedido(req, res) {
   });
 
   try {
-    const pix = await pagbank.createPixOrder({ codigo, referenceId, ...v.data });
+    const pix = await mp.createPix({ codigo, referenceId, ...v.data });
     repo.setPix(codigo, pix);
-    log('pix criado', { ref: referenceId, order: pix.orderId });
+    log('pix criado', { ref: referenceId, pagamento: pix.orderId });
     return json(res, 201, { codigo });
   } catch (err) {
     log('erro ao criar pix', err.message, JSON.stringify(err.details || ''));
@@ -189,24 +188,13 @@ async function paginaPedido(req, res, codigo) {
   return html(res, 200, (n) => pages.pedidoPage({ pedido, nonce: n }));
 }
 
-const qrCache = new Map();
-async function qrcode(req, res, codigo) {
+function qrcode(req, res, codigo) {
   const pedido = pedidoValido(codigo);
-  if (!pedido || pedido.status !== STATUS.PENDENTE || !pedido.qr_png_url) return json(res, 404, { erro: 'indisponível' });
-  try {
-    let png = qrCache.get(codigo);
-    if (!png) {
-      png = await pagbank.fetchQrPng(pedido.qr_png_url);
-      qrCache.set(codigo, png);
-      if (qrCache.size > 500) qrCache.delete(qrCache.keys().next().value);
-    }
-    headers(res);
-    res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': png.length });
-    return res.end(png);
-  } catch (err) {
-    log('erro ao buscar QR', err.message);
-    return json(res, 502, { erro: 'qr indisponível' });
-  }
+  if (!pedido || pedido.status !== STATUS.PENDENTE || !pedido.qr_base64) return json(res, 404, { erro: 'indisponível' });
+  const png = Buffer.from(pedido.qr_base64, 'base64');
+  headers(res);
+  res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': png.length });
+  return res.end(png);
 }
 
 async function statusPedido(req, res, codigo) {
@@ -216,59 +204,66 @@ async function statusPedido(req, res, codigo) {
   return json(res, 200, { status: pedido.status, expiraEm: pedido.expira_em });
 }
 
-async function webhook(req, res) {
+async function webhook(req, res, url) {
   let raw;
   try {
-    raw = await readBody(req, 1024 * 1024);
+    raw = await readBody(req, 256 * 1024);
   } catch (err) {
     return json(res, err.status || 400, { ok: false });
   }
-
-  if (!isAuthentic(config.pagbankToken, raw, req.headers['x-authenticity-token'])) {
-    log('webhook REJEITADO: assinatura inválida ou ausente', { headers: Object.keys(req.headers).join(',') });
-    return json(res, 401, { ok: false });
-  }
-
-  let body;
+  let body = {};
   try {
-    body = JSON.parse(raw.toString('utf8'));
+    body = raw.length ? JSON.parse(raw.toString('utf8')) : {};
   } catch {
-    // Eventos pós-transação vêm como formulário (notificationCode); não liberam acesso.
-    log('webhook ignorado: corpo não é JSON');
-    return json(res, 200, { ok: true, ignorado: true });
+    body = {};
   }
 
-  const orderId = typeof body?.id === 'string' && body.id.startsWith('ORDE_') ? body.id : null;
-  if (!orderId) return json(res, 200, { ok: true, ignorado: true });
+  const tipo = url.searchParams.get('type') || url.searchParams.get('topic') || body?.type || body?.topic;
+  const dataId = url.searchParams.get('data.id') || url.searchParams.get('id') || body?.data?.id;
+  if (tipo && tipo !== 'payment') return json(res, 200, { ok: true, ignorado: true });
+  if (!dataId || !/^\d{1,30}$/.test(String(dataId))) return json(res, 200, { ok: true, ignorado: true });
 
-  // Idempotência: o mesmo corpo processado com sucesso não é processado de novo.
-  const hash = crypto.createHash('sha256').update(raw).digest('hex');
-  if (!repo.registerNotification(hash, orderId)) {
-    return json(res, 200, { ok: true, duplicado: true });
+  // Autenticidade: assinatura x-signature com a assinatura secreta da aplicação.
+  if (config.mpWebhookSecret) {
+    const ok = mp.validSignature({
+      secret: config.mpWebhookSecret,
+      xSignature: req.headers['x-signature'],
+      xRequestId: req.headers['x-request-id'],
+      dataId: url.searchParams.get('data.id') || dataId,
+    });
+    if (!ok) {
+      log('webhook REJEITADO: assinatura inválida ou ausente');
+      return json(res, 401, { ok: false });
+    }
   }
+
+  // Idempotência: a mesma notificação (mesmo request-id) só é processada uma vez.
+  const chave = crypto
+    .createHash('sha256')
+    .update(`${dataId}|${req.headers['x-request-id'] || ''}|${raw.toString('utf8')}`)
+    .digest('hex');
+  if (!repo.registerNotification(chave, String(dataId))) return json(res, 200, { ok: true, duplicado: true });
 
   try {
     // Fonte da verdade: consulta oficial, não o corpo da notificação.
-    const order = await pagbank.getOrder(orderId);
-    const pedido = repo.findByOrderId(order.id) || repo.findByReferenceId(order.reference_id);
-    if (!pedido || pedido.reference_id !== order.reference_id) {
-      repo.notificationResult(hash, 'pedido desconhecido');
-      log('webhook: pedido desconhecido', { orderId, ref: order?.reference_id });
+    const pay = await mp.getPayment(dataId);
+    const pedido = repo.findByOrderId(String(pay.id)) || repo.findByReferenceId(pay.external_reference);
+    if (!pedido || pedido.reference_id !== pay.external_reference) {
+      repo.notificationResult(chave, 'pedido desconhecido');
+      log('webhook: pagamento desconhecido', { id: dataId, ref: pay?.external_reference });
       return json(res, 200, { ok: true, desconhecido: true });
     }
-    const charge = pagbank.paidCharge(order);
-    if (charge) {
-      const primeiraVez = repo.markPaid(pedido.codigo, { chargeId: charge.id, pagoEm: charge.paid_at, origem: 'webhook' });
-      repo.notificationResult(hash, primeiraVez ? 'pago' : 'ja estava pago');
-      if (primeiraVez) log('PAGAMENTO CONFIRMADO (webhook)', { ref: pedido.reference_id, order: orderId });
+    if (mp.isPaid(pay)) {
+      const primeiraVez = repo.markPaid(pedido.codigo, { chargeId: String(pay.id), pagoEm: pay.date_approved, origem: 'webhook' });
+      repo.notificationResult(chave, primeiraVez ? 'pago' : 'ja estava pago');
+      if (primeiraVez) log('PAGAMENTO CONFIRMADO (webhook)', { ref: pedido.reference_id, pagamento: String(pay.id) });
     } else {
-      const st = (order.charges || []).map((c) => c.status).join(',') || 'sem cobrança';
-      repo.event(pedido.codigo, 'NOTIFICACAO', st);
-      repo.notificationResult(hash, `nao pago: ${st}`);
+      repo.event(pedido.codigo, 'NOTIFICACAO', pay.status);
+      repo.notificationResult(chave, `nao pago: ${pay.status}`);
     }
     return json(res, 200, { ok: true });
   } catch (err) {
-    repo.forgetNotification(hash); // deixa o PagBank reenviar
+    repo.forgetNotification(chave); // deixa o Mercado Pago reenviar
     log('erro ao processar webhook', err.message, JSON.stringify(err.details || ''));
     return json(res, 500, { ok: false });
   }
@@ -286,16 +281,17 @@ function acesso(req, res, codigo) {
 
 const server = http.createServer(async (req, res) => {
   try {
-    const p = new URL(req.url, 'http://localhost').pathname;
+    const url = new URL(req.url, 'http://localhost');
+    const p = url.pathname;
     const m = req.method;
     let x;
 
-    if (m === 'GET' && p === '/health') return json(res, 200, { ok: true, env: config.pagbankEnv });
+    if (m === 'GET' && p === '/health') return json(res, 200, { ok: true, pagamento: 'mercadopago' });
     if (m === 'GET' && (p === '/checkout' || p === '/checkout/')) return html(res, 200, (n) => pages.checkoutPage({ nonce: n }));
     if (m === 'GET' && p === '/comprar') return redirect(res, '/checkout');
     if (m === 'POST' && p === '/api/pedidos') return await criarPedido(req, res);
-    if (m === 'POST' && p === '/webhook/pagbank') return await webhook(req, res);
-    if (m === 'GET' && (x = p.match(/^\/pedido\/([^/]+)\/qrcode\.png$/))) return await qrcode(req, res, x[1]);
+    if (m === 'POST' && p === '/webhook/mercadopago') return await webhook(req, res, url);
+    if (m === 'GET' && (x = p.match(/^\/pedido\/([^/]+)\/qrcode\.png$/))) return qrcode(req, res, x[1]);
     if (m === 'GET' && (x = p.match(/^\/pedido\/([^/]+)$/))) return await paginaPedido(req, res, x[1]);
     if (m === 'GET' && (x = p.match(/^\/api\/pedido\/([^/]+)\/status$/))) return await statusPedido(req, res, x[1]);
     if (m === 'GET' && (x = p.match(/^\/acesso\/([^/]+)$/))) return acesso(req, res, x[1]);
@@ -310,9 +306,10 @@ const server = http.createServer(async (req, res) => {
 
 if (require.main === module) {
   server.listen(config.port, () => {
-    log(`Servidor no ar na porta ${config.port} (PagBank: ${config.pagbankEnv})`);
+    log(`Servidor no ar na porta ${config.port} (pagamento: Mercado Pago)`);
     log(`Botão de compra do site: ${config.baseUrl}/checkout`);
-    log(`Webhook: ${config.baseUrl}/webhook/pagbank`);
+    log(`Webhook: ${config.baseUrl}/webhook/mercadopago`);
+    if (!config.mpWebhookSecret) log('AVISO: MP_WEBHOOK_SECRET não definido. Os webhooks não terão a assinatura verificada (o pagamento continua sendo confirmado na API).');
   });
 }
 
